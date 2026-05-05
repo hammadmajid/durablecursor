@@ -6,6 +6,11 @@ const app = new Hono<{ Bindings: Env & CloudflareBindings }>();
 // Export Durable Object
 export { DurableCursor };
 
+// Serve root HTML
+app.get("/", async (c) => {
+  return c.html(await c.env.ASSETS.get("index.html"));
+});
+
 // WebSocket endpoint for cursor coordination
 app.get("/cursor/:roomId", async (c) => {
   const { roomId } = c.req.param();

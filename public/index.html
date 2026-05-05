@@ -1,19 +1,223 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
-	<head>
-		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>Hello, World!</title>
-	</head>
-	<body>
-		<h1 id="heading"></h1>
-		<script>
-			fetch('/message')
-				.then((resp) => resp.text())
-				.then((text) => {
-					const h1 = document.getElementById('heading');
-					h1.textContent = text;
-				});
-		</script>
-	</body>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DurableCursor</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Monaco', 'Courier New', monospace;
+      background: #27272a;
+      color: #fafafa;
+      display: flex;
+      flex-direction: column;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    header {
+      background: #18181b;
+      border-bottom: 1px solid #3f3f46;
+      padding: 1rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.9rem;
+    }
+
+    h1 {
+      font-weight: normal;
+      letter-spacing: 2px;
+    }
+
+    .status {
+      display: flex;
+      gap: 1rem;
+      align-items: center;
+    }
+
+    .status-item {
+      display: flex;
+      gap: 0.5rem;
+      align-items: center;
+    }
+
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #10b981;
+    }
+
+    .status-dot.disconnected {
+      background: #ef4444;
+    }
+
+    canvas {
+      flex: 1;
+      display: block;
+      background: #27272a;
+    }
+
+    footer {
+      background: #18181b;
+      border-top: 1px solid #3f3f46;
+      padding: 0.75rem 2rem;
+      font-size: 0.85rem;
+      color: #a1a1a6;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>> durablecursor</h1>
+    <div class="status">
+      <div class="status-item">
+        <span>user:</span>
+        <span id="username">--</span>
+      </div>
+      <div class="status-item">
+        <div class="status-dot" id="status-dot"></div>
+        <span id="status-text">connecting</span>
+      </div>
+    </div>
+  </header>
+
+  <canvas id="canvas"></canvas>
+
+  <footer>
+    move your cursor. circles = other users. refresh to join.
+  </footer>
+
+  <script>
+    // ============ UTILITIES ============
+    function generateUsername() {
+      const adjectives = ['happy', 'swift', 'bright', 'clever', 'playful', 'gentle', 'bold', 'wise'];
+      const animals = ['tiger', 'penguin', 'eagle', 'fox', 'dolphin', 'panda', 'wolf', 'lion'];
+      const adj = adjectives[Math.floor(Math.random() * adjectives.length)];
+      const animal = animals[Math.floor(Math.random() * animals.length)];
+      return `${adj}_${animal}`;
+    }
+
+    function generateColor() {
+      const colors = [
+        '#ff6b6b', '#4ecdc4', '#45b7d1', '#ffa07a', '#98d8c8',
+        '#f7dc6f', '#bb8fce', '#85c1e9', '#f8b88b', '#82e0aa'
+      ];
+      return colors[Math.floor(Math.random() * colors.length)];
+    }
+
+    // ============ STATE ============
+    const userId = generateUsername();
+    const userColor = generateColor();
+    const cursors = new Map(); // Map<userId, {x, y, color}>
+    let ws = null;
+    let lastSendTime = 0;
+    const SEND_THROTTLE_MS = 16;
+    const CURSOR_RADIUS = 6;
+
+    // ============ DOM ============
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const usernameEl = document.getElementById('username');
+    const statusDot = document.getElementById('status-dot');
+    const statusText = document.getElementById('status-text');
+
+    usernameEl.textContent = userId;
+
+    // ============ CANVAS SETUP ============
+    function resizeCanvas() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight - 100;
+    }
+
+    resizeCanvas();
+    window.addEventListener('resize', resizeCanvas);
+
+    // ============ WEBSOCKET ============
+    function connectWebSocket() {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${protocol}//${window.location.host}/cursor/default`;
+
+      ws = new WebSocket(wsUrl);
+
+      ws.onopen = () => {
+        statusDot.classList.remove('disconnected');
+        statusText.textContent = 'connected';
+      };
+
+      ws.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        const { userId: receivedUserId, x, y } = data;
+
+        if (receivedUserId !== userId) {
+          if (!cursors.has(receivedUserId)) {
+            cursors.set(receivedUserId, { x, y, color: generateColor() });
+          } else {
+            const cursor = cursors.get(receivedUserId);
+            cursor.x = x;
+            cursor.y = y;
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        statusDot.classList.add('disconnected');
+        statusText.textContent = 'error';
+      };
+
+      ws.onclose = () => {
+        statusDot.classList.add('disconnected');
+        statusText.textContent = 'disconnected';
+        setTimeout(connectWebSocket, 3000);
+      };
+    }
+
+    connectWebSocket();
+
+    // ============ MOUSE TRACKING ============
+    document.addEventListener('mousemove', (e) => {
+      const now = Date.now();
+
+      if (now - lastSendTime > SEND_THROTTLE_MS) {
+        const message = {
+          userId,
+          x: e.clientX,
+          y: e.clientY
+        };
+
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(message));
+        }
+
+        lastSendTime = now;
+      }
+    });
+
+    // ============ RENDERING ============
+    function draw() {
+      // Clear canvas
+      ctx.fillStyle = '#27272a';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Draw each cursor
+      for (const [, cursorData] of cursors) {
+        ctx.fillStyle = cursorData.color;
+        ctx.beginPath();
+        ctx.arc(cursorData.x, cursorData.y, CURSOR_RADIUS, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      requestAnimationFrame(draw);
+    }
+
+    draw();
+  </script>
+</body>
 </html>
